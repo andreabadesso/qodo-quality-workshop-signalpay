@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from copy import deepcopy
 from typing import Annotated, Any
 
@@ -39,6 +40,11 @@ INITIAL_PAYMENTS: dict[str, dict[str, Any]] = {
 payments: dict[str, dict[str, Any]] = deepcopy(INITIAL_PAYMENTS)
 payment_events: list[dict[str, Any]] = []
 idempotency_results: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+# Guards the check-then-act mutation/idempotency critical section. FastAPI runs
+# sync handlers in a threadpool, so concurrent retries with the same key must be
+# serialized to emit exactly one event (PAY-004).
+state_lock = threading.Lock()
 
 app = FastAPI(
     title="SignalPay Payments API",
@@ -138,23 +144,27 @@ def refund_payment(
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     if payment_id not in payments:
-        raise HTTPException(status_code=404, detail="payment not found")
+        raise HTTPException(
+            status_code=404,
+            detail="payment not found; verify the paymentId and retry",
+        )
 
     result_key = ("refund", payment_id, idempotency_key)
-    if result_key in idempotency_results:
-        return idempotency_results[result_key]
+    with state_lock:
+        if result_key in idempotency_results:
+            return deepcopy(idempotency_results[result_key])
 
-    payment = payments[payment_id]
-    payment["status"] = "refunded"
+        payment = payments[payment_id]
+        payment["status"] = "refunded"
 
-    event = build_payment_event(
-        event_type="payment.refunded",
-        payment_id=payment["paymentId"],
-        customer_id=payment["customerId"],
-        amount=payment["amount"],
-        currency=payment["currency"],
-        status="refunded",
-    )
-    payment_events.append(dict(event))
-    idempotency_results[result_key] = deepcopy(payment)
-    return payment
+        event = build_payment_event(
+            event_type="payment.refunded",
+            payment_id=payment["paymentId"],
+            customer_id=payment["customerId"],
+            amount=payment["amount"],
+            currency=payment["currency"],
+            status="refunded",
+        )
+        payment_events.append(dict(event))
+        idempotency_results[result_key] = deepcopy(payment)
+        return deepcopy(idempotency_results[result_key])

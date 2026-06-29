@@ -80,6 +80,7 @@ def test_refund_requires_an_idempotency_key() -> None:
     assert response.status_code == 400
     assert response.json()["detail"] == "Idempotency-Key header is required"
     assert payment_events == []
+    assert api.get("/payments/pay_1001", headers=auth()).json()["status"] == "authorized"
 
 
 def test_refund_requires_refund_scope() -> None:
@@ -105,7 +106,9 @@ def test_refund_unknown_payment_returns_404() -> None:
     )
 
     assert response.status_code == 404
+    assert response.json()["detail"] == "payment not found; verify the paymentId and retry"
     assert payment_events == []
+    assert api.get("/payments/pay_1001", headers=auth()).json()["status"] == "authorized"
 
 
 def test_refund_is_idempotent_and_emits_one_event() -> None:
